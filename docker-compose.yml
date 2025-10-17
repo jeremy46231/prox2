@@ -1,0 +1,101 @@
+# For local dev with hot reload:
+# docker compose up -w
+# make sure to forward port 3000 and set it as your app's 
+
+# For production:
+# docker compose --profile prod up -d
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: prox2-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: prox2
+      POSTGRES_PASSWORD: prox2_password
+      POSTGRES_DB: prox2
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U prox2']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    profiles: ['prod']
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runner
+    container_name: prox2-app
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    environment: &app-environment
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET}
+      STAGING_CHANNEL_ID: ${STAGING_CHANNEL_ID}
+      CONFESSIONS_CHANNEL_ID: ${CONFESSIONS_CHANNEL_ID}
+      META_CHANNEL_ID: ${META_CHANNEL_ID}
+      LOG_CHANNEL_ID: ${LOG_CHANNEL_ID:-}
+      POSTGRES_URL: postgresql://prox2:prox2_password@postgres:5432/prox2
+      NODE_OPTIONS: --openssl-legacy-provider
+      NODE_ENV: production
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app-dev:
+    profiles: ['', 'dev'] # empty string is the default profile
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: dev
+    container_name: prox2-app
+    restart: unless-stopped
+    ports:
+      - '3000:3000'
+    environment:
+      <<: *app-environment # same env vars as prod
+      NODE_ENV: development
+    depends_on:
+      postgres:
+        condition: service_healthy
+    develop:
+      watch:
+        # Hot reload: sync source code changes (Next.js handles hot reload)
+        - action: sync
+          path: ./lib
+          target: /app/lib
+        - action: sync
+          path: ./pages
+          target: /app/pages
+        - action: sync
+          path: ./web
+          target: /app/web
+
+        # Restart: config changes that need restart but not rebuild
+        - action: sync+restart
+          path: ./tsconfig.json
+          target: /app/tsconfig.json
+        - action: sync+restart
+          path: ./next-env.d.ts
+          target: /app/next-env.d.ts
+        - action: sync+restart
+          path: ./next.config.js
+          target: /app/next.config.js
+        - action: sync+restart
+          path: ./.babelrc
+          target: /app/.babelrc
+
+        # Rebuild: dependency changes require full rebuild
+        - action: rebuild
+          path: ./package.json
+        - action: rebuild
+          path: ./yarn.lock
+
+volumes:
+  postgres_data:
